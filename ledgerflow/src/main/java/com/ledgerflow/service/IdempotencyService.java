@@ -2,6 +2,7 @@ package com.ledgerflow.service;
 
 import com.ledgerflow.domain.IdempotencyRecord;
 import com.ledgerflow.repository.IdempotencyRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -22,8 +23,14 @@ public class IdempotencyService {
         return repository.findByIdempotencyKey(key);
     }
 
-    public void save(IdempotencyRecord record) {
-        repository.save(record);
+    public boolean claim(String key, String requestHash) {
+        return repository.claim(key, requestHash) == 1;
+    }
+
+    public void complete(String key, String responseBody) {
+        if (repository.complete(key, HttpStatus.CREATED.value(), responseBody) != 1) {
+            throw new IllegalStateException("Failed to complete idempotency record for key " + key);
+        }
     }
 
     /** SHA-256 of the request body, so a key reused with a different payload is detectable. */

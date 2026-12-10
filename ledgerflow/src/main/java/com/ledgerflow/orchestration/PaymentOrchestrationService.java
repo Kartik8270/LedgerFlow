@@ -81,7 +81,10 @@ public class PaymentOrchestrationService {
             transition(payment, PaymentStatus.FAILED);
             emit("PaymentFailed", payment, "aborted at step " + e.getFailedStep());
             if (e.getCause() instanceof ApiException api) {
-                throw api;   // surface a meaningful HTTP status (e.g. 402 for declined)
+                if (api.getStatus() == HttpStatus.PAYMENT_REQUIRED) {
+                    return payment;
+                }
+                throw api;
             }
             throw e;
         }

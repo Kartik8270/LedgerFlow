@@ -51,9 +51,8 @@ class RiskAnalystApiIntegrationTest {
                  "risk":{"amountZscore":4.0,"txnVelocity1h":9,"geoDistanceKm":1200,
                          "deviceNew":1,"hourOfDay":3,"isForeign":1,"cardAgeDays":5}}
                 """;
-        // A decline aborts the saga before a 201/id comes back, so exercise the
-        // decline path for coverage and assert the explanation flow on the
-        // low-risk (id-returning) path below.
+        // The decline response includes its persisted payment, although it uses
+        // 402 to indicate that the risk engine rejected it.
         mvc.perform(post("/v1/orchestrated-payments")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isPaymentRequired());

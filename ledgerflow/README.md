@@ -18,7 +18,7 @@ Three decisions drive everything else, and each is a deliberate correctness choi
 
 1. **Money is never a floating-point number.** All amounts are integer *minor units* (paise/cents) stored as `BIGINT`/`long`. `0.1 + 0.2 != 0.3` has no place in a ledger.
 2. **Balances are derived, never stored.** An account's balance is always computed by summing its ledger lines. A stored balance can drift out of sync with its transactions; a derived one is correct by construction. Every write posts a **balanced journal entry** (total debits = total credits), and that invariant is asserted in code *before* anything touches the database.
-3. **Every write is idempotent.** Networks retry. A client that sends the same payment twice — same `Idempotency-Key` — gets the same result and is charged once. The unique key constraint in PostgreSQL, not application memory, is the source of truth, so it holds even under concurrent duplicate requests.
+3. **Every write is idempotent.** Networks retry. A client that sends the same payment twice — same `Idempotency-Key` — gets the same result and is charged once. PostgreSQL atomically claims the unique key before payment creation, so concurrent duplicates replay the winner's response rather than creating another charge.
 
 ---
 
@@ -67,6 +67,8 @@ Authorize  ─▶  Risk check (ML)  ─▶  Capture (double-entry ledger)
 - A generic **`SagaExecutor`** runs the steps and, on any failure, compensates every
   completed step in strict reverse order. If risk declines after authorization, the
   authorization hold is released and the payment ends `FAILED` — never half-done.
+  The endpoint returns `402` with that persisted payment, including its id, so the
+  risk decision can still be retrieved and explained.
 - Every step emits a **domain event** to Kafka (`payment-events`). A consumer
   persists them as an append-only **audit trail**, idempotent on event id because
   Kafka delivery is at-least-once.

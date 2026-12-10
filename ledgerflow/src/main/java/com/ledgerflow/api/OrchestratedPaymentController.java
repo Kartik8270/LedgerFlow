@@ -2,6 +2,7 @@ package com.ledgerflow.api;
 
 import com.ledgerflow.api.dto.OrchestratedPaymentRequest;
 import com.ledgerflow.api.dto.PaymentResponse;
+import com.ledgerflow.domain.Enums.PaymentStatus;
 import com.ledgerflow.domain.Payment;
 import com.ledgerflow.domain.PaymentEventRecord;
 import com.ledgerflow.orchestration.PaymentOrchestrationService;
@@ -35,7 +36,9 @@ public class OrchestratedPaymentController {
         Payment payment = orchestration.process(
                 request.merchantReference(), request.amountMinor(),
                 request.currency(), request.toSignals());
-        return ResponseEntity.status(HttpStatus.CREATED).body(PaymentResponse.from(payment));
+        HttpStatus status = payment.getStatus() == PaymentStatus.FAILED
+                ? HttpStatus.PAYMENT_REQUIRED : HttpStatus.CREATED;
+        return ResponseEntity.status(status).body(PaymentResponse.from(payment));
     }
 
     /** The persisted event audit trail for a payment (populated by the Kafka consumer). */

@@ -8,7 +8,6 @@ import com.ledgerflow.domain.IdempotencyRecord;
 import com.ledgerflow.domain.Payment;
 import com.ledgerflow.exception.ApiException;
 import com.ledgerflow.repository.PaymentRepository;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +43,11 @@ public class PaymentService {
         if (existing.isPresent()) {
             return replay(existing.get(), requestHash);
         }
+        if (!idempotency.claim(idempotencyKey, requestHash)) {
+            IdempotencyRecord winner = idempotency.find(idempotencyKey).orElseThrow(() ->
+                    new IllegalStateException("Idempotency key was claimed without a stored response"));
+            return replay(winner, requestHash);
+        }
 
         Payment payment = new Payment(
                 UUID.randomUUID(), request.merchantReference(),
@@ -55,7 +59,7 @@ public class PaymentService {
         ledger.postCapture(payment);
 
         PaymentResponse response = PaymentResponse.from(payment);
-        persistIdempotency(idempotencyKey, requestHash, response);
+        idempotency.complete(idempotencyKey, serialize(response));
         return response;
     }
 
@@ -91,17 +95,6 @@ public class PaymentService {
                     "Idempotency-Key was already used with a different request body");
         }
         return deserialize(record.getResponseBody());
-    }
-
-    private void persistIdempotency(String key, String hash, PaymentResponse response) {
-        try {
-            idempotency.save(new IdempotencyRecord(
-                    key, hash, HttpStatus.CREATED.value(), serialize(response)));
-        } catch (DataIntegrityViolationException raced) {
-            // A concurrent identical request won the insert. Replay its stored result.
-            IdempotencyRecord winner = idempotency.find(key).orElseThrow(() -> raced);
-            replay(winner, hash);
-        }
     }
 
     private String serialize(Object value) {

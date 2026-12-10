@@ -1,5 +1,8 @@
 package com.ledgerflow;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ledgerflow.repository.RiskDecisionRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -13,7 +16,17 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.is;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -41,6 +54,8 @@ class OrchestrationIntegrationTest {
     }
 
     @Autowired MockMvc mvc;
+    @Autowired ObjectMapper mapper;
+    @Autowired RiskDecisionRepository riskDecisions;
 
     @Test
     void lowRiskPaymentIsCaptured() throws Exception {
@@ -63,8 +78,54 @@ class OrchestrationIntegrationTest {
                  "risk":{"amountZscore":4.0,"txnVelocity1h":9,"geoDistanceKm":1200,
                          "deviceNew":1,"hourOfDay":3,"isForeign":1,"cardAgeDays":5}}
                 """;
-        mvc.perform(post("/v1/orchestrated-payments")
+        String declinedResponse = mvc.perform(post("/v1/orchestrated-payments")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isPaymentRequired());
+                .andExpect(status().isPaymentRequired())
+                .andExpect(jsonPath("$.status", is("FAILED")))
+                .andReturn().getResponse().getContentAsString();
+
+        JsonNode declined = mapper.readTree(declinedResponse);
+        UUID paymentId = UUID.fromString(declined.get("id").asText());
+
+        mvc.perform(get("/v1/payments/" + paymentId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status", is("FAILED")));
+
+        var decision = riskDecisions.findTopByPaymentIdOrderByCreatedAtDesc(paymentId);
+        assertTrue(decision.isPresent());
+        assertEquals("DECLINE", decision.get().getDecision());
+    }
+
+    @Test
+    void concurrentRequestsWithSameIdempotencyKeyCreateOnePayment() throws Exception {
+        String body = """
+                {"merchantReference":"ord-concurrent","amountMinor":12000,"currency":"INR"}
+                """;
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            var request = (java.util.concurrent.Callable<String>) () -> {
+                ready.countDown();
+                if (!start.await(5, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to start concurrent requests");
+                }
+                return mvc.perform(post("/v1/payments")
+                                .header("Idempotency-Key", "key-concurrent-1")
+                                .contentType(MediaType.APPLICATION_JSON).content(body))
+                        .andExpect(status().isCreated())
+                        .andReturn().getResponse().getContentAsString();
+            };
+            Future<String> firstRequest = executor.submit(request);
+            Future<String> secondRequest = executor.submit(request);
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+
+            JsonNode first = mapper.readTree(firstRequest.get(20, TimeUnit.SECONDS));
+            JsonNode second = mapper.readTree(secondRequest.get(20, TimeUnit.SECONDS));
+            assertEquals(first.get("id"), second.get("id"));
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }
